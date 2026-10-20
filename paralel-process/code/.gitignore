@@ -1,0 +1,9 @@
+# Go
+go/bin/
+
+# Java
+java/core/out/
+java/spring-async/target/
+
+# NodeJS
+nodejs/node_modules/

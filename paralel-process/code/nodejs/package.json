@@ -1,0 +1,24 @@
+{
+  "name": "paralel-process-nodejs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Contoh paralel proses di NodeJS (TypeScript) untuk artikel",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "sequential": "node src/00-sequential.ts",
+    "promise-all": "node src/01-promise-all.ts",
+    "all-settled": "node src/02-promise-allsettled.ts",
+    "race-any": "node src/03-promise-race-any.ts",
+    "limit": "node src/04-concurrency-limit.ts",
+    "worker": "node src/05-worker-threads.ts",
+    "all": "for f in src/0*.ts; do echo \"\\n######## $f\"; node $f; done",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
