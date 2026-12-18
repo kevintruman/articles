@@ -1,0 +1,72 @@
+# 9Router: AI router / proxy yang kompatibel dengan OpenAI
+#   Dashboard : http://<host>:20128/dashboard
+#   API       : http://<host>:20128/v1
+#
+# Persiapan (sekali saja):
+#   1. cp .env.example .env   lalu isi nilainya (perintah openssl ada di .env.example)
+#   2. docker network create worknet   (kalau network belum ada)
+#   3. mkdir -p ./data
+#   4. docker compose up -d
+
+name: 9router
+
+services:
+  9router:
+    image: decolua/9router:0.6.3
+    container_name: 9router
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 1.0
+    mem_limit: 1g
+    memswap_limit: 1g          # sama dengan mem_limit = tidak boleh pakai swap
+
+    ports:
+      - "20128:20128"
+      # Kalau hanya diakses lewat reverse proxy di network worknet,
+      # ganti jadi "127.0.0.1:20128:20128" atau hapus bagian ports ini.
+
+    environment:
+      # --- Wajib, diambil dari file .env (compose gagal start kalau kosong) ---
+      INITIAL_PASSWORD: ${INITIAL_PASSWORD:?INITIAL_PASSWORD belum diisi di .env}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET belum diisi di .env}
+      API_KEY_SECRET: ${API_KEY_SECRET:?API_KEY_SECRET belum diisi di .env}
+      MACHINE_ID_SALT: ${MACHINE_ID_SALT:?MACHINE_ID_SALT belum diisi di .env}
+
+      # --- Runtime ---
+      DATA_DIR: /app/data
+      PORT: "20128"
+      HOSTNAME: 0.0.0.0
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      NODE_OPTIONS: --max-old-space-size=768   # heap Node tetap di bawah limit 1 GB
+      TZ: ${TZ:-Asia/Jakarta}
+
+      # --- Opsional ---
+      # BASE_URL: ${BASE_URL}    # URL publik, mis. https://ai.domainanda.com
+      # DEBUG: "true"            # log verbose untuk troubleshooting
+
+    volumes:
+      - ./data:/app/data         # SQLite (db/data.sqlite), backup, dan log
+
+    networks:
+      - worknet
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:20128/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+    stop_grace_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true

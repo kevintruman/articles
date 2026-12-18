@@ -1,0 +1,134 @@
+# n8n: platform workflow automation (mode reguler, database SQLite, task runner internal)
+#   Editor   : URL di N8N_PUBLIC_URL, atau http://<host>:5678
+#   Webhook  : <N8N_PUBLIC_URL>webhook/...   dan   <N8N_PUBLIC_URL>webhook-test/...
+#   Internal : http://n8n:5678               (dari container lain di network worknet)
+#   Health   : http://127.0.0.1:5678/healthz/readiness
+#
+# Persiapan (sekali saja):
+#   1. cp .env.example .env   lalu isi nilainya (perintah openssl ada di .env.example)
+#   2. docker network create worknet   (kalau network belum ada)
+#   3. mkdir -p ./data/files && sudo chown -R 1000:1000 ./data
+#      Container berjalan sebagai user `node` (UID 1000). Tanpa chown,
+#      n8n gagal menulis ke ./data dan container restart terus.
+#   4. docker compose up -d
+#   5. Buka URL editor, lalu buat akun owner (akun pertama otomatis jadi admin).
+#
+# Isi ./data setelah berjalan:
+#   database.sqlite -> workflow, credential (terenkripsi), riwayat eksekusi
+#   config          -> salinan encryption key (permission wajib 0600)
+#   binaryData/     -> file biner hasil eksekusi (bukan di RAM)
+#   nodes/          -> community nodes yang di-install dari UI
+#   files/          -> folder kerja node "Read/Write Files from Disk" (/files di container)
+# Backup = salin seluruh folder ./data + file .env (berisi N8N_ENCRYPTION_KEY).
+
+name: n8n
+
+services:
+  n8n:
+    image: n8nio/n8n:2.50.14
+    container_name: n8n
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 1.0
+    mem_limit: 2g
+    memswap_limit: 2g          # sama dengan mem_limit = tidak boleh pakai swap
+
+    # Jangan tambahkan `init: true`: image n8n sudah memakai tini sebagai PID 1.
+
+    ports:
+      - "5678:5678"
+      # Kalau hanya diakses lewat reverse proxy di network worknet,
+      # ganti jadi "127.0.0.1:5678:5678" atau hapus bagian ports ini.
+
+    environment:
+      # --- Wajib, diambil dari file .env (compose gagal start kalau kosong) ---
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY belum diisi di .env}
+
+      # --- URL dan akses ---
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      N8N_EDITOR_BASE_URL: ${N8N_PUBLIC_URL:-http://localhost:5678/}
+      N8N_WEBHOOK_URL: ${N8N_PUBLIC_URL:-http://localhost:5678/}   # pengganti WEBHOOK_URL (deprecated sejak 2.35)
+      N8N_PROXY_HOPS: ${N8N_PROXY_HOPS:-0}             # 1 kalau di belakang reverse proxy
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-true}    # false HANYA kalau akses lewat http://IP:5678 tanpa HTTPS
+
+      # --- Zona waktu ---
+      GENERIC_TIMEZONE: ${TZ:-Asia/Jakarta}            # dipakai Schedule Trigger / Cron
+      TZ: ${TZ:-Asia/Jakarta}                          # jam di log dan sistem container
+
+      # --- Runtime, disesuaikan dengan limit 1 CPU / 2 GB ---
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=1280          # heap proses utama n8n (MB)
+      N8N_RUNNERS_MODE: internal                       # Code node (JavaScript) jalan sebagai child process di container ini
+      N8N_RUNNERS_MAX_OLD_SPACE_SIZE: "384"            # heap task runner (MB); 1280 + 384 + overhead < 2 GB
+      N8N_RUNNERS_MAX_CONCURRENCY: "5"                 # Code node yang boleh jalan bersamaan (default 10)
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "10"           # eksekusi production bersamaan; sisanya antre (default -1 = tanpa batas)
+      N8N_GRACEFUL_SHUTDOWN_TIMEOUT: "30"              # detik; stop_grace_period di bawah dibuat lebih panjang
+
+      # --- Database: SQLite di ./data/database.sqlite ---
+      DB_TYPE: sqlite
+
+      # --- Riwayat eksekusi (menjaga ukuran database) ---
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"                   # jam = 7 hari (default 336 = 14 hari)
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "10000"
+      # EXECUTIONS_TIMEOUT: "3600"                     # hentikan workflow yang jalan > 1 jam (default -1 = tanpa batas)
+
+      # --- File dan binary data ---
+      N8N_DEFAULT_BINARY_DATA_MODE: filesystem         # simpan di ./data/binaryData, bukan di RAM
+      N8N_RESTRICT_FILE_ACCESS_TO: /files              # node Read/Write Files hanya boleh akses /files (= ./data/files)
+
+      # --- Keamanan (default n8n 2.x, ditulis eksplisit supaya jelas) ---
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"             # Code node tidak bisa membaca env (termasuk encryption key)
+      # NODES_EXCLUDE: "[]"                            # aktifkan lagi Execute Command & Local File Trigger
+      #                                                # (dimatikan default sejak 2.0, berisiko di server bersama)
+
+      # --- Privasi ---
+      N8N_DIAGNOSTICS_ENABLED: "false"                 # matikan telemetry (efek samping: "Ask AI" di Code node ikut mati)
+      N8N_HIRING_BANNER_ENABLED: "false"
+
+      # --- Opsional: SMTP untuk undang user dan reset password (isi di .env dulu) ---
+      # N8N_EMAIL_MODE: smtp
+      # N8N_SMTP_HOST: ${N8N_SMTP_HOST}
+      # N8N_SMTP_PORT: ${N8N_SMTP_PORT:-465}
+      # N8N_SMTP_USER: ${N8N_SMTP_USER}
+      # N8N_SMTP_PASS: ${N8N_SMTP_PASS}
+      # N8N_SMTP_SENDER: ${N8N_SMTP_SENDER}
+      # N8N_SMTP_SSL: ${N8N_SMTP_SSL:-true}
+
+      # --- Opsional lain ---
+      # N8N_PUBLIC_API_DISABLED: "true"                # matikan REST API publik kalau tidak dipakai
+      # N8N_METRICS: "true"                            # endpoint /metrics untuk Prometheus
+      # NODE_FUNCTION_ALLOW_BUILTIN: crypto            # modul bawaan Node yang boleh di-require di Code node
+
+    volumes:
+      - ./data:/home/node/.n8n          # database, encryption key, binary data, community nodes
+      - ./data/files:/files             # folder untuk node Read/Write Files from Disk
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # untuk memanggil service di host (mis. Ollama) dari workflow
+
+    networks:
+      - worknet
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz/readiness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+    stop_grace_period: 45s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true

@@ -1,0 +1,106 @@
+# Nginx Proxy Manager (build jlesage): reverse proxy + SSL Let's Encrypt lewat web UI
+#   Admin UI : http://<host>:8181         (port host bisa diganti lewat NPM_ADMIN_HOST_PORT di .env)
+#   HTTP     : http://<host>:80   -> container 8080
+#   HTTPS    : https://<host>:443 -> container 4443
+#   Internal : http://nginx-proxy-manager:8080 / :8181   (dari container lain di network worknet)
+#
+# Kenapa port di dalam container 8080/4443/8181, bukan 80/443?
+#   Image jlesage menjalankan app sebagai user biasa (USER_ID), bukan root, sehingga
+#   tidak boleh bind ke port < 1024. Mapping 80->8080 dan 443->4443 dilakukan di bagian ports.
+#
+# Persiapan (sekali saja):
+#   1. cp .env.example .env   (opsional; tanpa .env dipakai port 80/443/8181 dan TZ Asia/Jakarta)
+#   2. docker network create worknet   (kalau network belum ada)
+#   3. mkdir -p ./data
+#      Saat start, container otomatis meng-chown /config (= ./data) ke USER_ID:GROUP_ID.
+#   4. Pastikan port 80 dan 443 di host belum dipakai. Project ../nginx juga memakai port 80:
+#      jalankan salah satu saja, atau ganti port host salah satunya di .env.
+#   5. docker compose up -d
+#   6. Buka Admin UI, lalu buat akun admin pertama di halaman setup.
+#      Lupa password: docker exec nginx-proxy-manager /opt/nginx-proxy-manager/bin/reset-password EMAIL
+#      (password direset menjadi "changeme").
+#
+# Proxy ke container lain:
+#   Container yang ada di network worknet bisa dipanggil dengan nama container-nya.
+#   Contoh Proxy Host di UI: Forward Hostname = n8n, Forward Port = 5678, Scheme = http.
+#   Service di host (bukan container): Forward Hostname = host.docker.internal.
+#
+# Isi ./data setelah berjalan:
+#   database.sqlite  -> proxy host, user, access list, setting
+#   letsencrypt/     -> sertifikat SSL dan akun Let's Encrypt
+#   nginx/           -> konfigurasi nginx yang di-generate (proxy_host/, redirection_host/, stream/ ...)
+#   log/             -> log nginx dan aplikasi (proxy-host-*_access.log, letsencrypt.log, ...)
+#   custom_ssl/      -> sertifikat yang di-upload manual
+# Backup = salin seluruh folder ./data (sebaiknya saat container berhenti).
+
+name: nginx-proxy-manager
+
+services:
+  nginx-proxy-manager:
+    image: jlesage/nginx-proxy-manager:v26.12.1
+    container_name: nginx-proxy-manager
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m        # sama dengan mem_limit = tidak boleh pakai swap
+    # Catatan: NPM = nginx + backend Node.js + certbot. 256 MB cukup untuk pemakaian
+    # biasa, tapi bisa mepet saat request sertifikat pertama dengan DNS challenge
+    # (plugin certbot di-install saat itu). Kalau container kena OOM, naikkan ke 384m.
+
+    # Jangan tambahkan `init: true`: image jlesage sudah punya init sendiri sebagai PID 1.
+
+    ports:
+      - "${NPM_HTTP_HOST_PORT:-80}:8080"      # HTTP  (juga dipakai Let's Encrypt HTTP-01 challenge)
+      - "${NPM_HTTPS_HOST_PORT:-443}:4443"    # HTTPS
+      - "${NPM_ADMIN_BIND:-0.0.0.0}:${NPM_ADMIN_HOST_PORT:-8181}:8181"   # Admin UI
+      # Setelah Admin UI dibuat sebagai Proxy Host sendiri (pakai HTTPS), set
+      # NPM_ADMIN_BIND=127.0.0.1 di .env supaya port 8181 tidak terbuka ke internet.
+
+    environment:
+      # --- User dan permission file di ./data ---
+      USER_ID: ${USER_ID:-1000}
+      GROUP_ID: ${GROUP_ID:-1000}
+      UMASK: "0022"                                    # file baru: 644, folder baru: 755
+
+      # --- Zona waktu (jam di log dan jadwal renew sertifikat) ---
+      TZ: ${TZ:-Asia/Jakarta}
+
+      # --- Stabilitas ---
+      KEEP_APP_RUNNING: "1"                            # app di-restart otomatis di dalam container kalau crash
+
+      # --- Opsional ---
+      # DISABLE_IPV6: "1"                              # aktifkan kalau log berisi error bind ke [::] (host tanpa IPv6)
+      # IP_RANGES_FETCH_ENABLED: "0"                   # matikan ambil IP range Cloudflare/CloudFront berkala
+      #                                                # (hemat sedikit resource; perlu kalau pakai Cloudflare proxy)
+      # CONTAINER_DEBUG: "1"                           # log lebih detail untuk troubleshooting
+
+    volumes:
+      - ./data:/config:rw        # database, sertifikat, konfigurasi nginx, log
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # untuk proxy ke service yang jalan langsung di host
+
+    networks:
+      - worknet
+
+    healthcheck:
+      # Endpoint API NPM, dilayani di port admin; mengembalikan {"status":"OK",...}
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8181/api/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s        # start pertama butuh waktu untuk migrasi database
+
+    stop_grace_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true

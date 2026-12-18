@@ -1,0 +1,116 @@
+# WebSSH: SSH, SFTP dan SMB lewat browser (https://github.com/bifrost0x/webssh)
+#   Web      : URL di WEBSSH_ORIGIN, atau http://<host>:5000
+#   Internal : http://webssh:5000        (dari container lain di network worknet, mis. reverse proxy)
+#   Health   : http://127.0.0.1:5000/ready   (dicek otomatis oleh HEALTHCHECK bawaan image)
+#
+# Persiapan (sekali saja):
+#   1. cp .env.example .env   lalu pilih blok A atau B di dalamnya
+#      (tanpa .env juga jalan: default di bawah = mode homelab, akses langsung via IP)
+#   2. docker network create worknet   (kalau network belum ada)
+#   3. mkdir -p ./data/app ./data/recovery
+#      sudo chown -R 1000:1000 ./data && sudo chmod 700 ./data/app ./data/recovery
+#      Container berjalan sebagai UID 1000 (image scratch, tanpa shell). Tanpa chown,
+#      WebSSH gagal menulis database/secret dan container restart terus.
+#   4. docker compose up -d
+#   5. SEGERA buka web-nya dari jaringan tepercaya dan buat akun pertama:
+#      akun pertama otomatis jadi administrator, lalu pendaftaran lewat browser tertutup.
+#
+# Isi ./data setelah berjalan:
+#   app/       -> /app/data     : database, secret_key (dibuat otomatis), SSH key terenkripsi, log, data user
+#   recovery/  -> /app/recovery : file backup online dari menu Administration sampai di-download
+#                                 (wajib di luar DATA_DIR, makanya dipisah dari app/)
+# Backup = stop container, salin seluruh folder ./data (+ .env kalau SECRET_KEY diisi manual).
+# Bisa juga lewat Administration -> Backup di web.
+
+name: webssh
+
+services:
+  webssh:
+    image: ghcr.io/bifrost0x/webssh:3.6.0
+    container_name: webssh
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m        # sama dengan mem_limit = tidak boleh pakai swap
+    pids_limit: 256
+
+    # Shutdown internal maksimal 30 detik; beri ruang sedikit lebih panjang.
+    stop_grace_period: 40s
+
+    ports:
+      - "5000:5000"
+      # Kalau hanya diakses lewat reverse proxy di network worknet,
+      # ganti jadi "127.0.0.1:5000:5000" atau hapus bagian ports ini.
+
+    environment:
+      # --- Profil dan akses (nilai dari .env, default = homelab akses langsung) ---
+      DEPLOYMENT_PROFILE: homelab
+      CORS_ORIGINS: ${WEBSSH_ORIGIN:-*}                       # origin publik, mis. https://ssh.domainanda.com
+      ALLOW_CORS_WILDCARD: ${WEBSSH_ALLOW_CORS_WILDCARD:-true} # false kalau WEBSSH_ORIGIN diisi domain
+      TRUSTED_PROXIES: ${WEBSSH_TRUSTED_PROXIES:-0}           # 1 kalau di belakang reverse proxy
+      SESSION_COOKIE_SECURE: ${WEBSSH_COOKIE_SECURE:-false}   # true kalau diakses lewat HTTPS
+      # ALLOWED_HOSTS: ssh.domainanda.com                     # hanya jawab host ini (kosong = semua)
+
+      # --- Secret: kosong = dibuat otomatis dan disimpan di ./data/app/secret_key ---
+      SECRET_KEY: ${WEBSSH_SECRET_KEY:-}
+
+      # --- Runtime, disesuaikan dengan limit 0.5 CPU / 256 MB ---
+      GOMEMLIMIT: 200MiB                    # WebSSH 3.6 = binary Go; GC lebih agresif sebelum kena OOM di 256 MB
+      MAX_SOCKET_CONNECTIONS: "24"          # tab browser aktif bersamaan (default 48)
+      MAX_SOCKET_CONNECTIONS_PER_USER: "8"
+      QUOTA_SSH_SESSION_GLOBAL: "10"        # sesi SSH bersamaan (default)
+      QUOTA_SSH_SESSION_PER_USER: "5"
+      QUOTA_TRANSFER_GLOBAL: "4"            # transfer file bersamaan (default 8)
+      QUOTA_TRANSFER_PER_USER: "2"
+      MAX_UPLOAD_SIZE: "5368709120"         # 5 GiB, upload di-stream (tidak ditampung di RAM);
+                                            # reverse proxy harus mengizinkan body sebesar ini (nginx: client_max_body_size 5g)
+
+      # --- Backup online: harus di luar DATA_DIR ---
+      BACKUP_TEMP_DIR: /app/recovery
+
+      # --- Sesi persisten tmux di server tujuan (user memilih per koneksi) ---
+      TMUX_SESSION_PREFIX: webssh
+
+      # --- Keamanan login ---
+      TOTP_ENABLED: "true"                  # 2FA tersedia; admin yang mengaktifkan untuk user
+      # BLOCK_INTERNAL_SSH: "true"          # blokir target SSH di jaringan privat/loopback (untuk instance publik)
+      # REGISTRATION_ENABLED: "false"       # pendaftaran lewat web setelah admin pertama dibuat
+
+      # --- Opsional lain (lihat .env.example di repo upstream) ---
+      # SERVER_OPERATIONS_ENABLED: "true"   # aksi service/container/reboot dari UI
+      # SFTP_CHMOD_ENABLED: "true"          # ubah permission Unix lewat SFTP
+      # SMB_ENABLED: "true"
+      # SMB_ALLOWED_TARGETS: nas.lan,192.168.1.8
+      # WEBAUTHN_ENABLED: "true"            # passkey, butuh domain + HTTPS
+      # WEBAUTHN_RP_ID: ssh.domainanda.com
+      # WEBAUTHN_RP_NAME: WebSSH
+      # WEBAUTHN_ORIGIN: https://ssh.domainanda.com
+      # APPLICATION_ROOT: /webssh           # kalau disajikan di subfolder reverse proxy
+
+    volumes:
+      - ./data/app:/app/data
+      - ./data/recovery:/app/recovery
+
+    # Proses berjalan sebagai UID 1000 dan tidak butuh capability apa pun.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    networks:
+      - worknet
+
+    # Healthcheck tidak perlu ditulis: image sudah punya
+    # HEALTHCHECK ["/app/webssh", "healthcheck"] tiap 30 detik (cek /ready).
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true

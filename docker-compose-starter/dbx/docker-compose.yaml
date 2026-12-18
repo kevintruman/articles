@@ -1,0 +1,102 @@
+# DBX: database client berbasis web (MySQL, PostgreSQL, SQL Server, MongoDB, Redis, dll.)
+#   Web UI   : http://<host>:4224
+#   Internal : http://dbx:4224               (dari container lain di network worknet)
+#   MCP      : http://<host>:4224/mcp        (opsional, lihat DBX_WEB_MCP_* di bawah)
+#   Referensi: https://github.com/t8y2/dbx/tree/v0.6.83/deploy
+#
+# Persiapan (sekali saja):
+#   1. cp .env.example .env   lalu isi DBX_PASSWORD (perintah openssl ada di .env.example)
+#   2. docker network create worknet   (kalau network belum ada)
+#   3. mkdir -p ./data/backups
+#      Container berjalan sebagai root, jadi tidak perlu chown.
+#   4. docker compose up -d
+#   5. Buka http://<host>:4224 lalu login dengan DBX_PASSWORD.
+#
+# Isi ./data setelah berjalan:
+#   dbx.db           -> koneksi, query tersimpan, pengaturan (password koneksi terenkripsi)
+#   .dbx/secret.key  -> kunci enkripsi password koneksi. WAJIB ikut di-backup bersama dbx.db;
+#                       tanpa file ini semua password koneksi tidak bisa dibuka lagi.
+#   backups/         -> hasil fitur backup database dari UI (DBX_BACKUP_ROOT)
+# Backup = salin seluruh folder ./data (sebaiknya saat container berhenti).
+
+name: dbx
+
+services:
+  dbx:
+    image: t8y2/dbx:0.6.83
+    container_name: dbx
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m        # sama dengan mem_limit = tidak boleh pakai swap
+    pids_limit: 256
+
+    init: true                 # image menjalankan dbx-web langsung sebagai PID 1; tini
+                               # meneruskan sinyal stop dan membersihkan proses anak
+                               # (driver JDBC berjalan sebagai proses Java terpisah)
+
+    ports:
+      - "4224:4224"
+      # Kalau hanya diakses lewat reverse proxy di network worknet,
+      # ganti jadi "127.0.0.1:4224:4224" atau hapus bagian ports ini.
+
+    environment:
+      # --- Wajib, diambil dari file .env (compose gagal start kalau kosong) ---
+      # Tanpa ini DBX bisa terbuka tanpa password untuk siapa pun yang bisa akses port 4224.
+      DBX_PASSWORD: ${DBX_PASSWORD:?DBX_PASSWORD belum diisi di .env}
+
+      # --- Lokasi data: semua di ./data ---
+      DBX_DATA_DIR: /app/data                        # default image, ditulis eksplisit
+      DBX_BACKUP_ROOT: /app/data/backups             # default image /app/backups; dipindah supaya ikut ke ./data
+
+      # --- Login ---
+      DBX_WEB_CAPTCHA: ${DBX_WEB_CAPTCHA:-auto}      # auto | always | off
+      DBX_WEB_COOKIE_SECURE: ${DBX_WEB_COOKIE_SECURE:-false}  # true kalau diakses lewat HTTPS (reverse proxy)
+      DBX_DISABLE_PASSWORD_VIEWER: ${DBX_DISABLE_PASSWORD_VIEWER:-false}  # true = password koneksi tersimpan tidak bisa dilihat di UI
+
+      # --- Disesuaikan dengan limit 256 MB ---
+      # Default upload 1024 MB; dibatasi supaya import file besar tidak bikin container OOM.
+      DBX_MAX_UPLOAD_MB: ${DBX_MAX_UPLOAD_MB:-64}
+
+      # --- Log ---
+      RUST_LOG: ${RUST_LOG:-info}                    # debug untuk troubleshooting
+
+      # --- Opsional: reverse proxy di sub-path, mis. https://domain.com/dbx/ ---
+      # DBX_PUBLIC_BASE_PATH: /dbx                   # proxy harus meneruskan prefix yang sama
+
+      # --- Opsional: MCP server bawaan di /mcp (untuk AI agent) ---
+      # DBX_WEB_MCP_TOKEN: ${DBX_WEB_MCP_TOKEN}
+      # DBX_WEB_MCP_ALLOWED_HOSTS: ${DBX_WEB_MCP_ALLOWED_HOSTS:-localhost:4224}   # host:port yang dipakai client
+      # DBX_WEB_MCP_ALLOWED_ORIGINS: https://mcp-client.example.com             # hanya untuk client berbasis browser
+
+    volumes:
+      - ./data:/app/data                    # database, secret key, backup
+      - /etc/localtime:/etc/localtime:ro    # jam di log mengikuti host (image tidak berisi tzdata)
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # untuk konek ke database yang jalan di host
+
+    networks:
+      - worknet
+
+    # Image tidak punya curl/wget, jadi cek port TCP pakai bash.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4224"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+    stop_grace_period: 90s     # sama dengan compose resmi; memberi waktu job transfer/backup selesai
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true

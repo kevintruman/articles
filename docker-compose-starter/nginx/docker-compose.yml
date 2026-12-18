@@ -1,0 +1,66 @@
+# Nginx: web server / reverse proxy ringan (image alpine slim)
+#   Web      : http://<host>:80          (port host bisa diganti lewat NGINX_HTTP_PORT di .env)
+#   Internal : http://nginx:80           (dari container lain di network worknet)
+#   Health   : http://127.0.0.1:8081/healthz   (hanya dari dalam container, lihat ./data/healthz.conf)
+#
+# Persiapan (sekali saja):
+#   1. cp .env.example .env   (opsional; tanpa .env dipakai port 80 dan TZ Asia/Jakarta)
+#   2. docker network create worknet   (kalau network belum ada)
+#   3. Pastikan folder ./data ada dan berisi 00-global.conf, default.conf, healthz.conf
+#   4. docker compose up -d
+#
+# Menambah konfigurasi:
+#   Taruh file *.conf di ./data (di container: /etc/nginx/conf.d), lalu:
+#     docker compose exec nginx nginx -t              # cek sintaks dulu
+#     docker compose exec nginx nginx -s reload       # terapkan tanpa downtime
+#   Panduan lengkap dan contoh reverse proxy ada di README.md.
+
+name: nginx
+
+services:
+  nginx:
+    image: nginx:1.30.9-alpine3.24-slim
+    container_name: nginx
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 128m        # sama dengan mem_limit = tidak boleh pakai swap
+
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+      # - "${NGINX_HTTPS_PORT:-443}:443"   # aktifkan setelah sertifikat TLS siap (lihat README.md)
+
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}                          # jam di log ($time_local); image sudah berisi tzdata
+      # Sesuaikan worker_processes dengan limit cpus di atas (0.5 CPU -> 1 worker).
+      # Tanpa ini nginx memakai `auto` = jumlah CPU host, boros RAM di limit 128 MB.
+      NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE: "1"
+
+    volumes:
+      - ./data:/etc/nginx/conf.d:ro      # semua file *.conf di ./data otomatis di-load (konteks http)
+      # - ./html:/usr/share/nginx/html:ro  # file statis sendiri (opsional)
+      # - ./certs:/etc/nginx/certs:ro      # sertifikat TLS (opsional, lihat README.md)
+
+    networks:
+      - worknet
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    stop_grace_period: 15s     # image mengirim SIGQUIT = graceful shutdown, request berjalan diselesaikan dulu
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true

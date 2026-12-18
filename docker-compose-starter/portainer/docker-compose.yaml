@@ -1,0 +1,92 @@
+# Portainer CE: web UI untuk mengelola container, image, volume, network, dan stack Docker
+#   UI (HTTPS) : https://<host>:9443          (sertifikat self-signed, browser akan memberi peringatan)
+#   Internal   : http://portainer:9000         (dari container lain di network worknet, mis. reverse proxy)
+#   Health     : http://127.0.0.1:9000/api/system/status
+#
+# Persiapan (sekali saja):
+#   1. docker network create worknet   (kalau network belum ada)
+#   2. mkdir -p ./data
+#   3. docker compose up -d
+#   4. Dalam 5 MENIT setelah start, buka UI lalu buat akun admin (password minimal 12 karakter).
+#      Lewat 5 menit Portainer mengunci setup demi keamanan; jalankan
+#      `docker compose restart portainer` lalu coba lagi.
+#
+# Tidak perlu file .env: tidak ada secret yang wajib diisi.
+#
+# Isi ./data setelah berjalan:
+#   portainer.db -> user, team, setting, environment, stack, template (database BoltDB)
+#   certs/       -> sertifikat self-signed untuk port 9443
+#   compose/     -> file compose dari stack yang dibuat lewat UI
+#   tls/, bin/, docker_config/ -> sertifikat environment, binary helper, kredensial registry
+# Backup = stop container lalu salin seluruh folder ./data
+#   (atau pakai Settings > Backup Portainer di UI).
+#
+# Reverse proxy (Nginx / Nginx Proxy Manager di worknet):
+#   - Arahkan ke http://portainer:9000 dan aktifkan dukungan WebSocket
+#     (Upgrade / Connection header), kalau tidak console container tidak jalan.
+#   - Teruskan header Host asli (nginx: proxy_set_header Host $host).
+
+name: portainer
+
+services:
+  portainer:
+    image: portainer/portainer-ce:2.45.6-alpine
+    container_name: portainer
+    restart: unless-stopped
+
+    # Batas resource tanpa swarm (langsung dipakai oleh `docker compose`)
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 128m        # sama dengan mem_limit = tidak boleh pakai swap
+
+    command:
+      # Daftarkan Docker lokal sebagai environment "local" otomatis,
+      # sehingga wizard "Add environment" tidak perlu diisi manual.
+      - -H
+      - unix:///var/run/docker.sock
+      # --- Opsional ---
+      # - --http-disabled      # matikan port 9000 (HTTP). Healthcheck dan reverse proxy
+      #                        # lalu harus pindah ke https://...:9443
+      # - --trusted-origins=portainer.domainanda.com   # kalau muncul error CSRF/origin di belakang reverse proxy
+
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+      # Portainer ditulis dengan Go: paksa garbage collector bekerja lebih agresif
+      # sebelum menyentuh limit 128 MB, supaya tidak kena OOM kill.
+      GOMEMLIMIT: 100MiB
+      GOMAXPROCS: "1"          # cocok dengan limit 0.5 CPU
+
+    ports:
+      - "9443:9443"
+      # Kalau hanya diakses lewat reverse proxy di network worknet,
+      # ganti jadi "127.0.0.1:9443:9443" atau hapus bagian ports ini.
+      # - "8000:8000"          # Edge tunnel, hanya perlu kalau memakai Portainer Edge Agent
+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # akses ke Docker host (wajib)
+      - ./data:/data                                # semua data Portainer
+
+    networks:
+      - worknet
+
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9000/api/system/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+    stop_grace_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  worknet:
+    external: true
